@@ -1,0 +1,408 @@
+<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<meta name=robots content="noindex,nofollow">
+<title>AZ Time · Owners</title>
+<!-- AZ Time owner portal (Avo, Tom, Nic). One static file. Data is protected by the login + Supabase row rules
+     (avo/automation/owner-portal/003-owners.sql); the anon key below is public by design. -->
+<style>
+:root{--bg:#f7f7f5;--fg:#1d1d1b;--mut:#6b6b66;--line:#e3e2dc;--card:#fff;--go:#1f7a4f;--brk:#b7791f;--warn:#b4541a;--sel:#eef3ee;--blue:#dbe8fb}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--fg:#ecebe6;--mut:#9a9992;--line:#2d2d2a;--card:#1e1e1c;--go:#4fbf8a;--brk:#e0a84a;--warn:#f0a05e;--sel:#22302a;--blue:#1d2b40}}
+*{box-sizing:border-box}body{background:var(--bg);color:var(--fg);font:14px/1.45 -apple-system,system-ui,sans-serif;margin:0;padding:16px 12px;max-width:1200px;margin:auto}
+h1{font-size:20px;margin:0}a{color:inherit}.mut{color:var(--mut)}.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin:12px 0;overflow-x:auto}
+nav{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}nav button{font:inherit;padding:7px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
+nav button.on{background:var(--fg);color:var(--bg)}table{border-collapse:collapse;width:100%}th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
+th{font-size:12px;color:var(--mut);font-weight:600}td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
+.flag{color:var(--warn);font-size:12px}.ok{color:var(--go);font-size:12px}
+input,select,button.b{font:inherit;padding:6px 9px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
+input.s{width:76px;text-align:right}input.m{width:150px}input.w{width:290px}button.b{cursor:pointer;background:var(--card)}
+button.go{background:var(--go);color:#fff;border-color:var(--go);font-weight:600}button:disabled{opacity:.4;cursor:default}
+.shots{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px}.shots figure{margin:0}
+.shots img{width:100%;border-radius:6px;border:1px solid var(--line)}.shots figcaption{font-size:12px;color:var(--mut)}
+.bar{height:8px;background:var(--line);border-radius:4px;overflow:hidden;width:90px;display:inline-block;vertical-align:middle}.bar i{display:block;height:100%;background:var(--go)}
+tr.click{cursor:pointer}tr.click:hover{background:var(--sel)}tr.blue td:first-child{background:var(--blue)}tr.off td{opacity:.45}tr.tot td{font-weight:700;border-bottom:0}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.big{font-size:22px;font-weight:700}
+.badge{display:inline-block;min-width:18px;padding:0 6px;border-radius:9px;background:var(--warn);color:#fff;font-size:12px;font-weight:700;text-align:center}
+.banner{border-color:var(--warn);cursor:pointer;font-weight:600;color:var(--warn)}
+#login{max-width:340px;margin:60px auto}#login input{width:100%;margin:6px 0}
+</style></head><body>
+<div id=login class=card style="display:none"><h1>AZ Time · Owners</h1><p class=mut>Sign in with your owner login.</p>
+<form onsubmit="signIn(event)"><input id=le type=email placeholder=Email autocomplete=username required><input id=lp type=password placeholder=Password autocomplete=current-password required>
+<button class="b go" style="width:100%;margin-top:6px">Sign in</button></form><p id=lmsg class=flag></p></div>
+<div id=app style="display:none">
+<div class=row style="justify-content:space-between"><h1>AZ Time · Owners</h1><span class=mut><span id=who></span> · <a href=# onclick="signOut();return false">Sign out</a></span></div>
+<nav><button data-t=now class=on>Now</button><button data-t=hours>Hours</button><button data-t=pay>Payroll</button><button data-t=req>Fix requests <span id=badge class=badge style="display:none"></span></button><button data-t=team>Team</button></nav>
+<div id=view></div></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/dist/umd/supabase.js" integrity="sha384-A97u3Qnt9GZHURO9YJZRe7VQgGUeFzcv6I1oIGnUTxQrCxnpQMwR0/G8F2zt9abZ" crossorigin=anonymous></script>
+<script>
+/*CORE-START*/ // pure logic + data loaders; avo/automation/owner-portal/test_portal.py runs this block in Node
+const DAY = 864e5, p2 = n => String(n).padStart(2, '0');
+const ymdManila = ms => new Date(ms + 8 * 3600e3).toISOString().slice(0, 10);  // Manila has no daylight saving
+const dayStart = ymd => Date.parse(ymd + 'T00:00:00+08:00');
+const addDays = (ymd, n) => ymdManila(dayStart(ymd) + n * DAY);
+// Round half to even, like Python's round(), so minutes match payroll.py exactly.
+function rhe(x) { const f = Math.floor(x), d = x - f; return d > 0.5 ? f + 1 : d < 0.5 ? f : (f % 2 ? f + 1 : f); }
+// Pay periods (Manila dates, both included): the 20th pays the 5th-19th, the 5th pays the 20th-4th.
+function periodFor(payDate) {
+  const [y, m, d] = payDate.split('-').map(Number);
+  if (d === 20) return { from: `${y}-${p2(m)}-05`, to: `${y}-${p2(m)}-19` };
+  const pm = m === 1 ? 12 : m - 1, py = m === 1 ? y - 1 : y;
+  return { from: `${py}-${p2(pm)}-20`, to: `${y}-${p2(m)}-04` };
+}
+function payDateFor(ymd) {  // the pay date whose period contains this day
+  const [y, m, d] = ymd.split('-').map(Number);
+  if (d < 5) return `${y}-${p2(m)}-05`;
+  if (d < 20) return `${y}-${p2(m)}-20`;
+  return m === 12 ? `${y + 1}-01-05` : `${y}-${p2(m + 1)}-05`;
+}
+const nextPayDate = pd => payDateFor(addDays(pd, 1));
+const prevPayDate = pd => payDateFor(addDays(periodFor(pd).from, -1));
+
+// Worked time: clock-in to clock-out minus breaks, split by Manila day, clipped to [lo, hi).
+// An open shift counts to the last minute of real activity (a forgotten clock-out). Same as tracker_admin.sessions.
+function perDay(events, lo, hi, lastActive, now) {
+  const days = {}; let total = 0, inAt = null;
+  const add = (a, b) => {
+    a = Math.max(a, lo); b = Math.min(b, hi); if (b <= a) return;
+    total += b - a;
+    for (let cur = a; cur < b;) {
+      const k = ymdManila(cur), end = Math.min(b, dayStart(k) + DAY);
+      days[k] = (days[k] || 0) + (end - cur); cur = end;
+    }
+  };
+  for (const e of events) {
+    const t = Date.parse(e.at);
+    if (e.kind === 'in') { if (inAt) add(inAt, t); inAt = t; }
+    else if (e.kind === 'break_start' || e.kind === 'out') { if (inAt) add(inAt, t); inAt = null; }
+    else if (e.kind === 'break_end') inAt = t;
+  }
+  let open = false;
+  if (inAt) { add(inAt, Math.min(now, lastActive && lastActive > inAt ? lastActive + 60000 : now)); open = true; }
+  return { total, days, open };
+}
+async function allRows(q) {
+  const out = [];
+  for (let i = 0; ; i += 1000) {
+    const { data, error } = await q().range(i, i + 999);
+    if (error) throw new Error(error.message);
+    out.push(...(data || []));
+    if (!data || data.length < 1000) return out;
+  }
+}
+const must = r => { if (r.error) throw new Error(r.error.message); return r.data; };
+// Everyone's hours for Manila dates from..to (both included).
+async function loadHours(sb, from, to, now = Date.now()) {
+  const lo = dayStart(from), hi = dayStart(to) + DAY, back = new Date(lo - 2 * DAY).toISOString();
+  const L = new Date(lo).toISOString(), H = new Date(hi).toISOString();
+  const [emps, ev, seen, act, idle] = await Promise.all([
+    allRows(() => sb.from('employees').select('id,name,email,active,role').order('name')),
+    allRows(() => sb.from('clock_events').select('user_id,kind,at').gte('at', back).lt('at', H).order('at')),
+    sb.rpc('activity_summary', { p_from: back, p_to: H }).then(must),
+    sb.rpc('activity_summary', { p_from: L, p_to: H }).then(must),
+    allRows(() => sb.from('idle_periods').select('user_id,started_at,ended_at,working_away').gte('started_at', L).lt('started_at', H)),
+  ]);
+  return emps.map(e => {
+    const s = seen.find(x => x.user_id === e.id), a = act.find(x => x.user_id === e.id);
+    const r = perDay(ev.filter(x => x.user_id === e.id), lo, hi, s && s.last_minute ? Date.parse(s.last_minute) : null, now);
+    const mine = idle.filter(x => x.user_id === e.id);
+    return { ...e, ms: r.total, days: r.days, daysWorked: Object.values(r.days).filter(v => v > 0).length, open: r.open,
+      activity: a && a.tracked_seconds ? Math.round(100 * a.active_seconds / a.tracked_seconds) : null,
+      idleMs: mine.reduce((t, x) => t + Date.parse(x.ended_at) - Date.parse(x.started_at), 0), idleCount: mine.length };
+  });
+}
+
+// ---------- pay (avo/automation/payroll/RULES.md, same as payroll.py) ----------
+const minutesOf = ms => rhe(ms / 60000);
+const hmOf = ms => { const m = minutesOf(ms); return Math.floor(m / 60) + ':' + p2(m % 60); };
+const wholeHours = ms => { const m = minutesOf(ms); return Math.floor(m / 60) + (m % 60 >= 20 ? 1 : 0); };  // 20+ min rounds up
+const extraFor = (payDate, blue) => Number(payDate.slice(8)) === 20 ? (blue ? 25 : 5) : 5;
+const r2 = v => Number(v.toFixed(2));
+function pctStr(x) { return rhe(x * 100) + '%'; }
+// staff: [{employee_id,name,hourly,blue,recipient,wise_name}]; ms: {employee_id: worked ms};
+// lastRun: the pay_runs row before this one (or null); edits: {employee_id: {bonus,deduction,note,pay}}
+function payLines(payDate, staff, ms, lastRun, edits = {}) {
+  const prev = {};
+  for (const r of (lastRun ? lastRun.rows : [])) { if (r.employee_id) prev[r.employee_id] = r.total; prev['n:' + r.name] = r.total; }
+  return staff.map(p => {
+    const e = edits[p.employee_id] || {}, worked = ms[p.employee_id] || 0;
+    const whole = wholeHours(worked), hourly = Number(p.hourly) || 0, subtotal = whole * hourly, extra = extraFor(payDate, !!p.blue);
+    const bonus = Number(e.bonus) || 0, deduction = Number(e.deduction) || 0, pay = e.pay !== false;
+    const total = r2(subtotal + extra + bonus - deduction);
+    const last = prev[p.employee_id] ?? prev['n:' + p.name] ?? prev['n:' + (p.name || '').split(' ')[0]] ?? null;
+    const flags = [];
+    if (pay && !p.recipient) flags.push('no Wise recipient');
+    if (whole === 0) flags.push('0 hours');
+    if (last && Math.abs(total - last) / last > 0.25) flags.push(`${total > last ? 'up' : 'down'} ${pctStr(Math.abs(total - last) / last)} vs last`);
+    return { employee_id: p.employee_id, name: p.name, hm: hmOf(worked), whole, hourly, blue: !!p.blue, subtotal, extra,
+      bonus, deduction, note: e.note || '', total, pay, recipient: p.recipient || '', wise_name: p.wise_name || '', last, flags };
+  });
+}
+const payable = rows => rows.filter(l => l.pay && l.total > 0);
+// Wise "send to saved recipients" batch file, byte-for-byte what payroll.py's write_batch_csv writes (Python csv, \r\n).
+const BATCH_HEADER = ['recipientId', 'name', 'recipientEmail', 'recipientDetail', 'sourceCurrency', 'targetCurrency',
+  'amountCurrency', 'amount', 'paymentReference', 'referenceNumber', 'receiverType'];
+const csvCell = v => { v = String(v); return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+function batchCsv(rows) {
+  const out = [BATCH_HEADER].concat(payable(rows).map(l => [l.recipient, l.wise_name || '', '', '', 'USD', 'PHP', 'source',
+    Number(l.total).toFixed(2), 'Salary', '', 'PERSON']));
+  return out.map(r => r.map(csvCell).join(',') + '\r\n').join('');
+}
+/*CORE-END*/
+</script>
+<script>
+if (typeof supabase === 'undefined') document.body.innerHTML = '<p style="padding:40px">Could not load the sign-in library. Check the connection and reload.</p>';
+const CFG = { url: 'https://tjwdizzsrppqyangqgyk.supabase.co', anon: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRqd2RpenpzcnBwcXlhbmdxZ3lrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTUyMTIwOTIsImV4cCI6MjExMDc4ODA5Mn0.FXziBNPQxlqy6KAALX3I_xKMXmxLVvvbOIH0WDyogFU' };
+const sb = supabase.createClient(CFG.url, CFG.anon, { auth: { persistSession: true, autoRefreshToken: true } });
+const $ = s => document.querySelector(s), V = $('#view');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const hm = ms => hmOf(ms || 0), dec = ms => ((ms || 0) / 3600e3).toFixed(2);
+const usd = n => n == null ? '–' : '$' + Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const tz = { timeZone: 'Asia/Manila' };
+const t = d => d ? new Date(d).toLocaleString('en-US', { ...tz, month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '–';
+const tm = d => d ? new Date(d).toLocaleTimeString('en-US', { ...tz, hour: 'numeric', minute: '2-digit' }) : '–';
+const bar = p => p == null ? '–' : `<span class=bar><i style="width:${p}%"></i></span> ${p}%`;
+const today = () => ymdManila(Date.now());
+let ME = null, timer = null, RANGE = null;
+
+// ---------- login ----------
+async function boot() {
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) return showLogin();
+  const { data, error } = await sb.from('owners').select('name').eq('id', session.user.id).maybeSingle();
+  if (error || !data) { await sb.auth.signOut(); return showLogin("This login isn't an owner."); }
+  ME = data; $('#who').textContent = data.name; $('#login').style.display = 'none'; $('#app').style.display = '';
+  go('now');
+}
+function showLogin(msg) { $('#app').style.display = 'none'; $('#login').style.display = ''; $('#lmsg').textContent = msg || ''; }
+async function signIn(ev) {
+  ev.preventDefault(); $('#lmsg').textContent = '';
+  const { error } = await sb.auth.signInWithPassword({ email: le.value.trim().toLowerCase(), password: lp.value });
+  lp.value = '';
+  if (error) return showLogin(error.message);
+  boot();
+}
+async function signOut() { clearInterval(timer); await sb.auth.signOut(); showLogin(); }
+
+async function pendingCount() {
+  const { count, error } = await sb.from('edit_requests').select('id', { count: 'exact', head: true }).eq('status', 'pending');
+  const n = error ? 0 : count || 0, b = $('#badge');
+  b.textContent = n; b.style.display = n ? '' : 'none';
+  return n;
+}
+
+// ---------- tabs ----------
+function go(name) {
+  clearInterval(timer);
+  document.querySelectorAll('nav button').forEach(x => x.classList.toggle('on', x.dataset.t === name));
+  tabs[name]().catch(e => V.innerHTML = `<div class="card flag">${esc(e.message)}</div>`);
+}
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => go(b.dataset.t));
+const tabs = {
+  async now() {
+    if (!V.innerHTML) V.innerHTML = '<div class=card>Loading…</div>';
+    const d = today(), now = Date.now();
+    const [people, ev, mins, pending] = await Promise.all([
+      loadHours(sb, d, d, now),
+      allRows(() => sb.from('clock_events').select('user_id,kind,at').gte('at', new Date(now - 7 * DAY).toISOString()).order('at', { ascending: false })),
+      allRows(() => sb.from('activity_minutes').select('user_id,minute,active_seconds,on_break').gte('minute', new Date(now - 3600e3).toISOString()).order('minute')),
+      pendingCount(),
+    ]);
+    const rows = people.filter(p => p.active).map(p => {
+      const last = ev.find(e => e.user_id === p.id), k = last ? last.kind : 'out';
+      const status = k === 'out' ? 'out' : k === 'break_start' ? 'break' : 'working';
+      const m = mins.filter(x => x.user_id === p.id && !x.on_break);
+      const actHr = m.length ? Math.round(100 * m.reduce((s, x) => s + x.active_seconds, 0) / (60 * m.length)) : null;
+      return { ...p, status, since: last && last.at, actHr, idleNow: m.length > 0 && m[m.length - 1].active_seconds === 0 };
+    }).sort((a, b) => ({ working: 0, break: 1, out: 2 }[a.status] - { working: 0, break: 1, out: 2 }[b.status]) || a.name.localeCompare(b.name));
+    const n = rows.filter(r => r.status === 'working').length;
+    V.innerHTML = `${pending ? `<div class="card banner" onclick="go('req')">${pending} fix request${pending > 1 ? 's' : ''} waiting →</div>` : ''}<div class=card><div class=mut style="margin-bottom:8px">${n} working now · today ${d} (Manila) · refreshes every minute · times in Manila time</div><table>
+      <tr><th>Person</th><th>Status</th><th>Since</th><th class=n>Today</th><th>Activity last hour</th><th class=n>Idle today</th></tr>
+      ${rows.map(p => `<tr class=click onclick="person('${p.id}','${d}')"><td>${esc(p.name)}</td>
+      <td><span class=dot style="background:${p.status === 'working' ? 'var(--go)' : p.status === 'break' ? 'var(--brk)' : 'var(--line)'}"></span>${p.status === 'working' ? (p.idleNow ? 'Working · idle now' : 'Working') : p.status === 'break' ? 'On break' : 'Out'}</td>
+      <td>${t(p.since)}</td><td class=n>${hm(p.ms)}</td><td>${p.status === 'working' ? bar(p.actHr) : '–'}</td><td class=n>${p.idleMs ? hm(p.idleMs) : '–'}</td></tr>`).join('')}</table></div>`;
+    timer = setInterval(() => tabs.now().catch(() => {}), 60000);
+  },
+
+  async hours() {
+    RANGE = RANGE || periodFor(payDateFor(today()));
+    V.innerHTML = `<div class="card row">From <input type=date id=fa value=${RANGE.from}> to <input type=date id=fb value=${RANGE.to}>
+      <button class=b onclick="RANGE={from:fa.value,to:fb.value};tabs.hours()">Show</button>
+      <button class=b onclick="RANGE=periodFor(payDateFor(today()));tabs.hours()">This pay period</button>
+      <span class=mut>Manila days, both dates included</span></div><div class=card>Loading…</div>`;
+    const ppl = (await loadHours(sb, RANGE.from, RANGE.to)).filter(p => p.active || p.ms > 0);
+    const tot = ppl.reduce((s, p) => s + p.ms, 0);
+    V.lastChild.innerHTML = `<table><tr><th>Person</th><th class=n>Worked</th><th class=n>Decimal</th><th class=n>Days</th><th>Activity</th><th class=n>Idle (5+ min)</th><th></th></tr>
+      ${ppl.map(p => `<tr class=click onclick="person('${p.id}','${RANGE.to < today() ? RANGE.to : today()}')"><td>${esc(p.name)}</td><td class=n><b>${hm(p.ms)}</b></td><td class=n>${dec(p.ms)}</td>
+      <td class=n>${p.daysWorked}</td><td>${bar(p.activity)}</td><td class=n>${p.idleCount ? hm(p.idleMs) + ' (' + p.idleCount + ')' : '–'}</td><td class=flag>${p.open ? 'still clocked in' : ''}</td></tr>`).join('')}
+      <tr class=tot><td>Total</td><td class=n>${hm(tot)}</td><td class=n>${dec(tot)}</td><td></td><td></td><td></td><td></td></tr></table>`;
+  },
+
+  async pay(date) {
+    V.innerHTML = '<div class=card>Loading…</div>';
+    const runs = must(await sb.from('pay_runs').select('*').order('pay_date', { ascending: false }));
+    const done = new Set(runs.map(r => r.pay_date));
+    if (!date) { const recent = prevPayDate(payDateFor(today())); date = done.has(recent) ? payDateFor(today()) : recent; }
+    const dates = []; for (let d = nextPayDate(payDateFor(today())), i = 0; i < 12; i++, d = prevPayDate(d)) dates.push(d);
+    if (!dates.includes(date)) dates.push(date);
+    PAY = { date, period: periodFor(date), run: runs.find(r => r.pay_date === date), last: runs.find(r => r.pay_date < date) || null, runs, edits: {} };
+    if (!PAY.run) {
+      const [emps, pp, hrs] = await Promise.all([
+        allRows(() => sb.from('employees').select('id,name,active').order('name')),
+        allRows(() => sb.from('pay_people').select('*')),
+        loadHours(sb, PAY.period.from, PAY.period.to)]);
+      const rate = Object.fromEntries(pp.map(p => [p.employee_id, p])), ms = Object.fromEntries(hrs.map(h => [h.id, h.ms]));
+      PAY.open = hrs.filter(h => h.open).map(h => h.name);
+      PAY.noRate = emps.filter(e => e.active && !rate[e.id]).map(e => e.name);
+      PAY.staff = emps.filter(e => rate[e.id] && (e.active || ms[e.id] > 0))
+        .map(e => ({ employee_id: e.id, name: e.name, ...rate[e.id] }))
+        .sort((a, b) => (a.sheet_row ?? 999) - (b.sheet_row ?? 999) || a.name.localeCompare(b.name));
+      PAY.ms = ms;
+    }
+    V.innerHTML = `<div class="card row"><label>Pay date <select onchange="tabs.pay(this.value)">${dates.sort().reverse().map(d => `<option ${d === date ? 'selected' : ''} value=${d}>${d}${done.has(d) ? ' · approved' : ''}</option>`).join('')}</select></label>
+      <span class=mut>Hours ${PAY.period.from} to ${PAY.period.to} (Manila, both included)</span></div><div id=paybody></div>
+      <div class=card><b>Past runs</b><table style="margin-top:6px"><tr><th>Pay date</th><th>Period</th><th class=n>People</th><th class=n>Total</th><th>Approved</th><th></th></tr>
+      ${runs.map(r => `<tr><td>${r.pay_date}</td><td>${r.period_from} – ${r.period_to}</td><td class=n>${payable(r.rows).length}</td><td class=n>${usd(r.total)}</td><td>${t(r.approved_at)}</td>
+      <td><button class=b onclick="download('${r.pay_date}')">Wise file</button> <button class=b onclick="tabs.pay('${r.pay_date}')">Open</button></td></tr>`).join('') || '<tr><td class=mut>None yet</td></tr>'}</table></div>`;
+    renderPay();
+  },
+
+  async req() {
+    const [reqs, emps] = await Promise.all([
+      sb.from('edit_requests').select('id,user_id,kind,at,reason,status,created_at,decided_at,decided_by').order('created_at', { ascending: false }).limit(200).then(must),
+      allRows(() => sb.from('employees').select('id,name'))]);
+    const n = Object.fromEntries(emps.map(e => [e.id, e.name]));
+    const kinds = { in: 'Clock in', out: 'Clock out', break_start: 'Break start', break_end: 'Break end' };
+    const row = r => `<tr><td>${esc(n[r.user_id] || '?')}</td><td>${kinds[r.kind] || r.kind}</td><td>${t(r.at)}</td><td style="white-space:normal;min-width:200px">${esc(r.reason)}</td><td>${r.status}</td>
+      <td>${r.status === 'pending' ? `<button class=b onclick="decide(${r.id},true)">Approve</button> <button class=b onclick="decide(${r.id},false)">Reject</button>` : `${esc(r.decided_by || 'admin')} · ${t(r.decided_at)}`}</td></tr>`;
+    const pend = reqs.filter(r => r.status === 'pending'), rest = reqs.filter(r => r.status !== 'pending');
+    const head = '<tr><th>Person</th><th>Wants</th><th>At (Manila)</th><th>Reason</th><th>Status</th><th>Decided by</th></tr>';
+    $('#badge').textContent = pend.length; $('#badge').style.display = pend.length ? '' : 'none';
+    V.innerHTML = `<div class=card><b>Pending (${pend.length})</b><table style="margin-top:6px">${head}${pend.map(row).join('') || '<tr><td class=mut>Nothing waiting</td></tr>'}</table></div>
+      <div class=card><b>Recent</b><table style="margin-top:6px">${head}${rest.map(row).join('') || '<tr><td class=mut>None</td></tr>'}</table></div>`;
+  },
+
+  async team() {
+    const [emps, pp] = await Promise.all([allRows(() => sb.from('employees').select('id,name,email,active,role').order('name')), allRows(() => sb.from('pay_people').select('*'))]);
+    const P = Object.fromEntries(pp.map(p => [p.employee_id, p]));
+    const f = (id, k, v, cls, type = 'text') => `<input class=${cls} type=${type} ${type === 'number' ? 'step=0.25' : ''} value="${esc(v ?? '')}" onchange="savePay('${id}','${k}',this)">`;
+    V.innerHTML = `<div class=card><span class=mut>Edits save as you leave each box. New logins and password resets stay on Avo's Mac admin for now (payroll app → Team tracker → Team logins).</span></div>
+      <div class=card><table><tr><th>Name</th><th>Email</th><th>Active</th><th>Team lead</th><th class=n>Hourly $</th><th>Blue</th><th>Wise recipient id</th><th>Wise name</th><th>Wise account</th><th></th></tr>
+      ${emps.map(e => { const p = P[e.id] || {}; return `<tr class="${e.active ? '' : 'off'}"><td><input class=m value="${esc(e.name)}" onchange="saveEmp('${e.id}',{name:this.value.trim()},this)"></td><td class=mut>${esc(e.email)}</td>
+        <td><input type=checkbox ${e.active ? 'checked' : ''} onchange="saveEmp('${e.id}',{active:this.checked},this)"></td>
+        <td><input type=checkbox ${e.role === 'lead' ? 'checked' : ''} onchange="saveEmp('${e.id}',{role:this.checked?'lead':'staff'},this)"></td>
+        <td>${f(e.id, 'hourly', p.hourly, 's', 'number')}</td><td><input type=checkbox ${p.blue ? 'checked' : ''} onchange="savePay('${e.id}','blue',this)"></td>
+        <td>${f(e.id, 'recipient', p.recipient, 'w')}</td><td>${f(e.id, 'wise_name', p.wise_name, 'm')}</td><td>${f(e.id, 'wise', p.wise, 'm')}</td><td class=mut id="m-${e.id}"></td></tr>`; }).join('')}</table></div>`;
+  },
+};
+
+// ---------- person / day ----------
+async function person(id, day) {
+  clearInterval(timer);
+  V.innerHTML = `<div class=card><div class=row><a href=# onclick="go('hours');return false">← Hours</a><b id=pname></b>
+    <input type=date id=pd value=${day} onchange="person('${id}',this.value)"><button class=b onclick="person('${id}',addDays(pd.value,-1))">‹</button><button class=b onclick="person('${id}',addDays(pd.value,1))">›</button><span id=pworked class=mut></span></div>
+    <div class=row style="margin-top:10px"><b>Add a clock event</b><select id=ak><option value=in>Clock in</option><option value=out>Clock out</option><option value=break_start>Break start</option><option value=break_end>Break end</option></select>
+    <input type=datetime-local id=at value="${day}T09:00"><span class=mut>Manila time</span><button class=b onclick="addEv('${id}')">Add</button><span id=amsg class=mut></span></div></div><div class=card>Loading…</div>`;
+  const lo = new Date(dayStart(day)).toISOString(), hi = new Date(dayStart(day) + DAY).toISOString();
+  const [hrs, shots, hours, idle, ev] = await Promise.all([
+    loadHours(sb, day, day),
+    allRows(() => sb.from('screenshots').select('taken_at,path,activity_pct').eq('user_id', id).gte('taken_at', lo).lt('taken_at', hi).order('taken_at')),
+    sb.rpc('activity_by_hour', { p_user: id, p_from: lo, p_to: hi }).then(must),
+    allRows(() => sb.from('idle_periods').select('started_at,ended_at,working_away').eq('user_id', id).gte('started_at', lo).lt('started_at', hi).order('started_at')),
+    allRows(() => sb.from('clock_events').select('kind,at,device').eq('user_id', id).gte('at', lo).lt('at', hi).order('at'))]);
+  const me = hrs.find(h => h.id === id) || { name: '?', ms: 0 };
+  $('#pname').textContent = me.name; $('#pworked').textContent = `Worked ${hm(me.ms)} this day${me.open ? ' · still clocked in' : ''}`;
+  let urls = [];
+  if (shots.length) urls = must(await sb.storage.from('screenshots').createSignedUrls(shots.map(s => s.path), 3600)) || [];
+  V.lastChild.innerHTML = `<b>Clock events</b> <span class=mut>(Manila time)</span><table style="margin:8px 0 18px">${ev.map(e => `<tr><td>${e.kind.replace('_', ' ')}</td><td>${tm(e.at)}</td><td class=mut>${esc(e.device || '')}</td></tr>`).join('') || '<tr><td class=mut>None</td></tr>'}</table>
+    <b>Activity by hour</b><table style="margin:8px 0 18px"><tr><th>Hour</th><th>Activity</th></tr>${hours.map(h => `<tr><td>${tm(h.hour)}</td><td>${bar(h.tracked_seconds ? Math.round(100 * h.active_seconds / h.tracked_seconds) : null)}</td></tr>`).join('') || '<tr><td class=mut>None</td></tr>'}</table>
+    <b>Idle (5+ min)</b><table style="margin:8px 0 18px"><tr><th>From</th><th>To</th><th class=n>Minutes</th><th>Their answer</th></tr>${idle.map(i => `<tr><td>${tm(i.started_at)}</td><td>${tm(i.ended_at)}</td><td class=n>${Math.round((Date.parse(i.ended_at) - Date.parse(i.started_at)) / 6e4)}</td><td>${i.working_away == null ? '–' : i.working_away ? 'Working away from the computer' : 'Away'}</td></tr>`).join('') || '<tr><td class=mut>None</td></tr>'}</table>
+    <b>Screenshots</b> <span class=mut>(${shots.length})</span><div class=shots style="margin-top:10px">${shots.map((s, i) => { const u = urls[i] && urls[i].signedUrl; return `<figure>${u ? `<a href="${esc(u)}" target=_blank rel=noopener><img loading=lazy src="${esc(u)}"></a>` : '<span class=mut>missing</span>'}<figcaption>${tm(s.taken_at)} · activity ${s.activity_pct ?? '–'}%</figcaption></figure>`; }).join('') || '<span class=mut>None</span>'}</div>`;
+}
+async function addEv(id) {
+  if (!at.value) return;
+  const when = new Date(at.value + ':00+08:00');
+  if (!confirm(`Add "${ak.selectedOptions[0].text}" at ${at.value.replace('T', ' ')} Manila time?`)) return;
+  const { error } = await sb.rpc('lead_add_event', { p_user: id, p_kind: ak.value, p_at: when.toISOString() });
+  if (error) return $('#amsg').textContent = error.message;
+  person(id, ymdManila(when.getTime()));
+}
+async function decide(id, ok) {
+  if (!confirm(ok ? 'Approve? This adds the clock event to their time.' : 'Reject this request?')) return;
+  const { error } = await sb.rpc('lead_decide_request', { p_id: id, p_approve: ok });
+  if (error) alert(error.message);
+  else {  // read back: the request must now be decided
+    const { data } = await sb.from('edit_requests').select('status').eq('id', id).maybeSingle();
+    if (!data || data.status !== (ok ? 'approved' : 'rejected')) alert('The request did not change. Refresh and check.');
+  }
+  tabs.req();
+}
+
+// ---------- team edits (each one read back from the database) ----------
+async function saveEmp(id, patch, el) {
+  const m = $('#m-' + id); m.textContent = 'saving…'; m.className = 'mut';
+  const { data, error } = await sb.from('employees').update(patch).eq('id', id).select();
+  const k = Object.keys(patch)[0];
+  if (error || !data || !data.length || data[0][k] !== patch[k]) { m.textContent = error ? error.message : 'not saved'; m.className = 'flag'; return; }
+  m.textContent = 'saved'; m.className = 'ok'; if (k === 'active') el.closest('tr').classList.toggle('off', !patch.active);
+}
+async function savePay(id, k, el) {
+  const m = $('#m-' + id); m.textContent = 'saving…'; m.className = 'mut';
+  const v = el.type === 'checkbox' ? el.checked : k === 'hourly' ? Number(el.value) : (el.value.trim() || null);
+  if (k === 'hourly' && !(v >= 0)) { m.textContent = 'hourly must be a number'; m.className = 'flag'; return; }
+  const { data, error } = await sb.from('pay_people').upsert({ employee_id: id, [k]: v, updated_at: new Date().toISOString() }, { onConflict: 'employee_id' }).select();
+  const back = data && data[0] && (k === 'hourly' ? Number(data[0][k]) : data[0][k]);
+  if (error || back !== v) { m.textContent = error ? error.message : 'not saved'; m.className = 'flag'; return; }
+  m.textContent = 'saved'; m.className = 'ok';
+}
+
+// ---------- payroll ----------
+let PAY = null;
+function renderPay() {
+  const locked = !!PAY.run;
+  const lines = locked ? PAY.run.rows.map(r => ({ ...r, last: lastFor(r) })) : payLines(PAY.date, PAY.staff, PAY.ms, PAY.last, PAY.edits);
+  PAY.lines = lines;
+  const total = payable(lines).reduce((s, l) => s + l.total, 0);
+  const warn = [];
+  if (!locked && PAY.open.length) warn.push('Still clocked in: ' + PAY.open.map(esc).join(', '));
+  if (!locked && PAY.noRate.length) warn.push('No pay rate yet (set it on the Team tab): ' + PAY.noRate.map(esc).join(', '));
+  if (!locked && PAY.period.to >= today()) warn.push('This period is not over yet; hours will still change.');
+  const dis = locked ? 'disabled' : '';
+  $('#paybody').innerHTML = `${warn.map(w => `<div class="card flag">${w}</div>`).join('')}
+  <div class=card><table><tr><th>Person</th><th>Pay?</th><th class=n>Hourly</th><th class=n>Hours</th><th class=n>Whole</th><th class=n>Subtotal</th><th class=n>+Extra</th><th class=n>Bonus</th><th class=n>Deduction</th><th>Note</th><th class=n>Total</th><th class=n>Last period</th><th>Flags</th></tr>
+  ${lines.map((l, i) => `<tr class="${l.blue ? 'blue' : ''} ${l.pay ? '' : 'off'}"><td>${esc(l.name)}</td>
+    <td><input type=checkbox ${l.pay ? 'checked' : ''} ${dis} onchange="edit(${i},'pay',this.checked)"></td><td class=n>${usd(l.hourly)}</td><td class=n>${esc(l.hm)}</td><td class=n>${l.whole}</td>
+    <td class=n>${usd(l.subtotal)}</td><td class=n>${usd(l.extra)}</td>
+    <td><input class=s type=number step=0.5 value="${l.bonus || 0}" ${dis} onchange="edit(${i},'bonus',this.value)"></td>
+    <td><input class=s type=number step=0.5 value="${l.deduction || 0}" ${dis} onchange="edit(${i},'deduction',this.value)"></td>
+    <td><input class=m value="${esc(l.note)}" ${dis} onchange="edit(${i},'note',this.value)"></td>
+    <td class=n><b>${usd(l.total)}</b></td><td class=n>${usd(l.last)}</td><td class=flag>${(l.flags || []).map(esc).join(' · ')}</td></tr>`).join('')}
+  <tr class=tot><td>Total to pay</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td class=n>${usd(total)}</td><td class=n>${PAY.last && !locked ? usd(PAY.last.total) : ''}</td><td></td></tr></table></div>
+  <div class="card row"><div><div class=mut>Total to pay (${payable(lines).length} people)</div><div class=big>${usd(total)}</div></div>
+    <div><div class=mut>Wise USD balance now</div><input class=s type=number step=0.01 id=bal placeholder=0 oninput="topup.textContent=usd(Math.max(0,${total.toFixed(2)}-(+this.value||0)))"></div>
+    <div><div class=mut>Top up in Wise from Karat</div><div class=big id=topup>${usd(total)}</div></div></div>
+  <div class=card>${locked ? `<b>Approved</b> ${t(PAY.run.approved_at)} · ${usd(PAY.run.total)} · asked Nic about bonuses: ${PAY.run.asked_nic ? 'yes' : 'no'}<div class=row style="margin-top:10px"><button class="b go" onclick="download('${PAY.date}')">Download Wise file again</button></div>`
+    : `<label><input type=checkbox id=asked> Asked Nic about bonuses this period</label><div class=row style="margin-top:10px"><button class="b go" onclick=approve()>Approve → download Wise file</button></div>`}
+    <p class=mut>Then: Wise → Batch payments → upload the file → check the list → pay from the Wise balance. Nothing is sent from this page.</p><div id=plog class=flag></div></div>`;
+}
+function lastFor(r) { const runs = PAY.runs.filter(x => x.pay_date < PAY.date); if (!runs.length) return null; const m = runs[0].rows.find(x => (r.employee_id && x.employee_id === r.employee_id) || x.name === r.name); return m ? m.total : null; }
+function edit(i, k, v) { const id = PAY.lines[i].employee_id; PAY.edits[id] = { ...PAY.edits[id], [k]: v }; renderPay(); }
+async function approve() {
+  if (!asked.checked) return alert('Tick "Asked Nic about bonuses" first.');
+  const rows = PAY.lines, pay = payable(rows), total = r2(pay.reduce((s, l) => s + l.total, 0));
+  const bad = pay.filter(l => !l.recipient).map(l => l.name);
+  if (bad.length) return alert('No Wise recipient for ' + bad.join(', ') + '. Add it on the Team tab.');
+  if (!confirm(`Approve ${PAY.date}: ${pay.length} people, ${usd(total)}?\nThis saves the run and downloads the Wise batch file. Nothing is paid until you pay it in Wise.`)) return;
+  const { error } = await sb.from('pay_runs').insert({ pay_date: PAY.date, period_from: PAY.period.from, period_to: PAY.period.to, rows, total, asked_nic: true });
+  if (error) return $('#plog').textContent = error.message;
+  const back = must(await sb.from('pay_runs').select('*').eq('pay_date', PAY.date).maybeSingle());  // read back before trusting it
+  if (!back || Number(back.total) !== total || back.rows.length !== rows.length) return $('#plog').textContent = 'Saved run does not match what was approved. Check Past runs before paying.';
+  download(PAY.date, back); tabs.pay(PAY.date);
+}
+async function download(date, run) {
+  run = run || must(await sb.from('pay_runs').select('*').eq('pay_date', date).maybeSingle());
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([batchCsv(run.rows)], { type: 'text/csv' }));
+  a.download = `Team pay ${date}.csv`; document.body.appendChild(a); a.click(); a.remove();
+}
+sb.auth.onAuthStateChange(ev => { if (ev === 'SIGNED_OUT') showLogin(); });
+boot();
+</script></body></html>
